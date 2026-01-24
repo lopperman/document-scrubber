@@ -1,4 +1,5 @@
 # Document Scrubber
+*Created by Paul Brower on 2026-01-24 3:59 PM*
 
 A CLI tool to scrub sensitive information from documents using local AI (Ollama). Maintains a persistent mapping dictionary for consistency across documents.
 
