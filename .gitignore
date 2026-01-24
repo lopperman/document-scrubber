@@ -208,6 +208,7 @@ __marimo__/
 
 # Claude Code
 .claude/
+.mcp.json
 
 # Project temp files
 TEMP FILES/
