@@ -9,7 +9,6 @@ from rich.console import Console
 from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.panel import Panel
-from rich.syntax import Syntax
 
 from .config import Config, set_config, get_config
 from .mapping import MappingDict, get_mapping, reset_mapping
@@ -24,111 +23,143 @@ from .processors.office import repackage_office_document
 
 console = Console()
 
+# Default LLM model
+DEFAULT_LLM_MODEL = "llama3.2"
 
-@click.group()
+# Default exclusions for LLM detection (company names to NOT scrub)
+# Users can add their own company name to this set
+DEFAULT_LLM_EXCLUSIONS: set[str] = set()
+
+
+class ScrubCLI(click.Group):
+    """Custom CLI group that treats unknown commands as file paths to scrub."""
+
+    def parse_args(self, ctx, args):
+        """Handle the case where the first arg is a file/folder path."""
+        # If args exist and first arg looks like a path (not a known command)
+        if args and args[0] not in self.commands and not args[0].startswith('-'):
+            # Check if it's a valid path
+            potential_path = Path(args[0])
+            if potential_path.exists():
+                # Insert 'process' command before the path
+                args = ['process'] + list(args)
+        return super().parse_args(ctx, args)
+
+
+@click.group(cls=ScrubCLI, invoke_without_command=True)
 @click.option(
     "--data-dir",
     type=click.Path(path_type=Path),
-    help="Directory for data files (mappings, tracking).",
+    help="Directory for data files (mappings, tracking). Default: ./data",
 )
 @click.pass_context
 def main(ctx: click.Context, data_dir: Path | None) -> None:
-    """Document Scrubber - Remove sensitive information from documents."""
+    """Document Scrubber - Remove sensitive information from documents.
+
+    Uses local AI (Ollama + llama3.2) to detect people names, company names,
+    addresses, and other sensitive information.
+
+    Usage:
+
+        scrub document.xlsx              # Scrub a file
+
+        scrub ./documents/               # Scrub a folder (recursive)
+
+        scrub document.xlsx --dry-run    # Preview changes
+
+        scrub dictionary list            # View dictionary
+
+        scrub dictionary add "Name" "Fake"  # Add to dictionary
+    """
     ctx.ensure_object(dict)
     if data_dir:
         set_config(Config(data_dir))
 
+    # If no command was invoked, show help
+    if ctx.invoked_subcommand is None:
+        click.echo(ctx.get_help())
+
 
 # ============================================================================
-# Scrub Command
+# Main Scrub Command (renamed to 'process' internally, but invoked directly)
 # ============================================================================
 
 
-@main.command()
+@main.command("process", hidden=True)
 @click.argument("input_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "-o",
     "--output",
     type=click.Path(path_type=Path),
-    required=True,
-    help="Output directory for scrubbed files.",
+    help="Output directory. Default: creates 'scrubbed/' folder next to source.",
 )
 @click.option(
     "--dry-run",
     is_flag=True,
-    help="Preview what would be scrubbed without writing files.",
+    help="Preview what would be scrubbed without writing files. Shows proposed new dictionary entries.",
 )
 @click.option(
-    "--values",
-    type=str,
-    help="Comma-separated values to scrub.",
-)
-@click.option(
-    "--values-file",
-    type=click.Path(exists=True, path_type=Path),
-    help="File with values to scrub (one per line).",
-)
-@click.option(
-    "-r",
-    "--recursive",
+    "--no-repackage",
     is_flag=True,
-    help="Process directories recursively.",
+    help="Don't repackage Office documents (keep as extracted folders).",
 )
 @click.option(
-    "--no-prompt",
-    is_flag=True,
-    help="Skip interactive prompts.",
+    "-x",
+    "--exclude",
+    multiple=True,
+    help="Company/org names to exclude from scrubbing (can be used multiple times).",
 )
-@click.option(
-    "--repackage",
-    is_flag=True,
-    help="Repackage Office documents (.docx, .xlsx, .pptx) after scrubbing.",
-)
-def scrub(
+@click.pass_context
+def process_command(
+    ctx: click.Context,
     input_path: Path,
-    output: Path,
+    output: Path | None,
     dry_run: bool,
-    values: str | None,
-    values_file: Path | None,
-    recursive: bool,
-    no_prompt: bool,
-    repackage: bool,
+    no_repackage: bool,
+    exclude: tuple[str, ...],
 ) -> None:
-    """Scrub sensitive information from documents.
+    """Scrub sensitive information from documents."""
+    _do_scrub(input_path, output, dry_run, no_repackage, set(exclude))
 
-    INPUT_PATH can be a file or directory.
-    """
-    # Collect user values
-    user_values: list[str] = []
-    if values:
-        user_values.extend([v.strip() for v in values.split(",") if v.strip()])
-    if values_file:
-        with open(values_file, "r", encoding="utf-8") as f:
-            user_values.extend([line.strip() for line in f if line.strip()])
 
-    # Interactive prompts
-    if not no_prompt and not dry_run:
+def _do_scrub(
+    input_path: Path,
+    output: Path | None,
+    dry_run: bool,
+    no_repackage: bool,
+    exclusions: set[str] | None = None,
+) -> None:
+    """Core scrub logic."""
+    # Check Ollama availability
+    from .llm_detector import check_ollama_available, check_model_available
+
+    if not check_ollama_available():
         console.print(
-            "\n[bold]Interactive Mode[/bold] - Enter values to scrub (or press Enter to skip)"
+            "[red]Error: Ollama is not running.[/red]\n\n"
+            "To use the document scrubber, you need Ollama installed and running:\n"
+            "  1. Install: brew install ollama\n"
+            "  2. Start:   brew services start ollama\n"
+            f"  3. Pull model: ollama pull {DEFAULT_LLM_MODEL}\n"
         )
+        return
 
-        client_names = click.prompt(
-            "Client names/abbreviations (comma-separated)",
-            default="",
-            show_default=False,
+    if not check_model_available(DEFAULT_LLM_MODEL):
+        console.print(
+            f"[red]Error: Model '{DEFAULT_LLM_MODEL}' not available.[/red]\n\n"
+            f"Pull the model with: ollama pull {DEFAULT_LLM_MODEL}\n"
         )
-        if client_names:
-            user_values.extend([v.strip() for v in client_names.split(",") if v.strip()])
+        return
 
-        person_names = click.prompt(
-            "Person names (comma-separated)",
-            default="",
-            show_default=False,
-        )
-        if person_names:
-            user_values.extend([v.strip() for v in person_names.split(",") if v.strip()])
+    # Determine output directory
+    if output is None:
+        if input_path.is_file():
+            output = input_path.parent / "scrubbed"
+        else:
+            output = input_path / "scrubbed"
 
-    # Collect files to process
+    output.mkdir(parents=True, exist_ok=True)
+
+    # Collect files to process (recurse if directory)
     files_to_process: list[Path] = []
     if input_path.is_file():
         if is_supported_file(input_path):
@@ -140,27 +171,46 @@ def scrub(
             )
             return
     else:
-        # Directory
-        pattern = "**/*" if recursive else "*"
-        for file_path in input_path.glob(pattern):
+        # Directory - always recurse
+        for file_path in input_path.rglob("*"):
             if file_path.is_file() and is_supported_file(file_path):
+                # Skip files in output directory
+                try:
+                    file_path.relative_to(output)
+                    continue  # Skip - it's in output dir
+                except ValueError:
+                    pass  # Not in output dir, include it
                 files_to_process.append(file_path)
 
     if not files_to_process:
         console.print("[yellow]No supported files found to process.[/yellow]")
         return
 
+    # Combine default exclusions with user-provided ones
+    all_exclusions = DEFAULT_LLM_EXCLUSIONS.copy()
+    if exclusions:
+        all_exclusions.update(exclusions)
+
     console.print(f"\nFound [bold]{len(files_to_process)}[/bold] file(s) to process")
-    if user_values:
-        console.print(f"User values to scrub: {user_values}")
+    console.print(f"Output directory: [cyan]{output}[/cyan]")
+    console.print(f"Using LLM: [cyan]{DEFAULT_LLM_MODEL}[/cyan]")
+    if all_exclusions:
+        console.print(f"Exclusions: [dim]{', '.join(sorted(all_exclusions))}[/dim]")
 
     if dry_run:
         console.print("[yellow]DRY RUN - No files will be modified[/yellow]\n")
 
-    # Process files
+    # Initialize scrubber with LLM enabled
     tracker = get_tracker()
-    scrubber = Scrubber()
+
+    scrubber = Scrubber(
+        use_llm=True,
+        llm_model=DEFAULT_LLM_MODEL,
+        llm_exclusions=all_exclusions if all_exclusions else None,
+    )
+
     total_replacements = 0
+    all_new_mappings: list[tuple[str, str]] = []
 
     with Progress(
         SpinnerColumn(),
@@ -180,14 +230,9 @@ def scrub(
             processor.scrubber = scrubber
 
             # Determine output path
-            if output.suffix:
-                # Single file output
-                out_path = output
-            else:
-                # Directory output
-                out_path = output / file_path.name
+            out_path = output / file_path.name
 
-            result = processor.process(file_path, out_path, user_values, dry_run)
+            result = processor.process(file_path, out_path, None, dry_run)
 
             if result.success:
                 replacement_count = sum(
@@ -195,9 +240,13 @@ def scrub(
                 )
                 total_replacements += replacement_count
 
-                # Repackage Office documents if requested
+                # Collect new mappings for dry-run display
+                for sr in (result.scrub_results or []):
+                    all_new_mappings.extend(sr.new_mappings)
+
+                # Repackage Office documents (default behavior)
                 repackaged_path = None
-                if repackage and not dry_run and result.doc_type in ("docx", "xlsx", "pptx"):
+                if not no_repackage and not dry_run and result.doc_type in ("docx", "xlsx", "pptx"):
                     success, repackaged_path, error = repackage_office_document(
                         result.output_path,
                         original_name=file_path.stem,
@@ -217,55 +266,62 @@ def scrub(
                     output_display = repackaged_path or result.output_path
                     console.print(
                         f"  [green]✓[/green] {file_path.name} → "
-                        f"{output_display} ({replacement_count} replacements)"
+                        f"{output_display.name} ({replacement_count} replacements)"
                     )
                 else:
                     console.print(
                         f"  [dim]○[/dim] {file_path.name} (no sensitive data found)"
                     )
-
-                # Show preview of replacements in dry-run mode
-                if dry_run and result.scrub_results:
-                    for sr in result.scrub_results:
-                        for orig, repl in sr.replacements[:5]:  # Show first 5
-                            console.print(f"      {orig} → {repl}")
-                        if len(sr.replacements) > 5:
-                            console.print(
-                                f"      ... and {len(sr.replacements) - 5} more"
-                            )
             else:
                 console.print(f"  [red]✗[/red] {file_path.name}: {result.error}")
 
             progress.advance(task)
 
+    # Summary
     console.print(f"\n[bold]Total replacements:[/bold] {total_replacements}")
-    if not dry_run:
+
+    if dry_run and all_new_mappings:
+        console.print(f"\n[bold]Proposed new dictionary entries ({len(all_new_mappings)}):[/bold]")
+        table = Table()
+        table.add_column("Original", style="cyan")
+        table.add_column("Scrubbed", style="green")
+
+        # Deduplicate and show
+        seen = set()
+        for orig, repl in all_new_mappings:
+            if orig.lower() not in seen:
+                seen.add(orig.lower())
+                table.add_row(orig, repl)
+
+        console.print(table)
+        console.print("\n[dim]Run without --dry-run to apply these changes.[/dim]")
+    elif not dry_run:
         console.print(f"[bold]Mappings file:[/bold] {get_config().mappings_path}")
 
 
 # ============================================================================
-# Mapping Commands
+# Dictionary Commands
 # ============================================================================
 
 
 @main.group()
-def mapping() -> None:
-    """Manage the scrubbing dictionary."""
+def dictionary() -> None:
+    """Manage the scrubbing dictionary (view, search, add, delete mappings)."""
     pass
 
 
-@mapping.command("list")
+@dictionary.command("list")
 @click.option("--limit", "-n", type=int, default=50, help="Number of entries to show.")
 @click.option("--offset", type=int, default=0, help="Starting offset.")
-def mapping_list(limit: int, offset: int) -> None:
-    """List all mappings."""
+def dictionary_list(limit: int, offset: int) -> None:
+    """List all mappings in the dictionary."""
     mapping_dict = get_mapping()
 
     if len(mapping_dict) == 0:
         console.print("[yellow]No mappings found.[/yellow]")
         return
 
-    table = Table(title=f"Mappings ({len(mapping_dict)} total)")
+    table = Table(title=f"Scrub Dictionary ({len(mapping_dict)} total)")
     table.add_column("Original", style="cyan")
     table.add_column("Scrubbed", style="green")
 
@@ -282,10 +338,10 @@ def mapping_list(limit: int, offset: int) -> None:
         )
 
 
-@mapping.command("search")
+@dictionary.command("search")
 @click.argument("query")
-def mapping_search(query: str) -> None:
-    """Search mappings for a query."""
+def dictionary_search(query: str) -> None:
+    """Search the dictionary for a query."""
     mapping_dict = get_mapping()
     results = mapping_dict.search(query)
 
@@ -303,58 +359,62 @@ def mapping_search(query: str) -> None:
     console.print(table)
 
 
-@mapping.command("add")
-@click.argument("key")
-@click.argument("value")
-def mapping_add(key: str, value: str) -> None:
-    """Add a mapping (key=original, value=scrubbed replacement)."""
+@dictionary.command("add")
+@click.argument("original")
+@click.argument("scrubbed")
+def dictionary_add(original: str, scrubbed: str) -> None:
+    """Add a mapping to the dictionary.
+
+    ORIGINAL is the sensitive value to find.
+    SCRUBBED is the replacement value.
+    """
     mapping_dict = get_mapping()
 
-    if key.lower() in mapping_dict:
+    if original.lower() in mapping_dict:
         console.print(
-            f"[yellow]Warning: Key '{key}' already exists. Overwriting.[/yellow]"
+            f"[yellow]Warning: '{original}' already exists. Overwriting.[/yellow]"
         )
 
-    mapping_dict.add(key, value)
-    console.print(f"[green]Added:[/green] {key} → {mapping_dict.get(key)}")
+    mapping_dict.add(original, scrubbed)
+    console.print(f"[green]Added:[/green] {original} → {mapping_dict.get(original)}")
 
 
-@mapping.command("delete")
-@click.argument("key")
+@dictionary.command("delete")
+@click.argument("original")
 @click.confirmation_option(prompt="Are you sure you want to delete this mapping?")
-def mapping_delete(key: str) -> None:
-    """Delete a mapping by key."""
+def dictionary_delete(original: str) -> None:
+    """Delete a mapping from the dictionary."""
     mapping_dict = get_mapping()
 
-    if mapping_dict.delete(key):
-        console.print(f"[green]Deleted mapping for '{key}'[/green]")
+    if mapping_dict.delete(original):
+        console.print(f"[green]Deleted mapping for '{original}'[/green]")
     else:
-        console.print(f"[red]Mapping '{key}' not found[/red]")
+        console.print(f"[red]Mapping '{original}' not found[/red]")
 
 
-@mapping.command("export")
+@dictionary.command("export")
 @click.argument("file_path", type=click.Path(path_type=Path))
-def mapping_export(file_path: Path) -> None:
-    """Export mappings to a file."""
+def dictionary_export(file_path: Path) -> None:
+    """Export the dictionary to a JSON file."""
     mapping_dict = get_mapping()
     mapping_dict.export_to_file(file_path)
     console.print(f"[green]Exported {len(mapping_dict)} mappings to {file_path}[/green]")
 
 
-@mapping.command("import")
+@dictionary.command("import")
 @click.argument("file_path", type=click.Path(exists=True, path_type=Path))
 @click.option(
     "--overwrite", is_flag=True, help="Overwrite existing mappings with same key."
 )
-def mapping_import(file_path: Path, overwrite: bool) -> None:
-    """Import mappings from a file."""
+def dictionary_import(file_path: Path, overwrite: bool) -> None:
+    """Import mappings from a JSON file."""
     mapping_dict = get_mapping()
     count = mapping_dict.import_from_file(file_path, overwrite)
     console.print(f"[green]Imported {count} mappings from {file_path}[/green]")
 
 
 # ============================================================================
-# Status/History Commands
+# Status Commands
 # ============================================================================
 
 
@@ -408,83 +468,6 @@ def history(limit: int) -> None:
         )
 
     console.print(table)
-
-
-# ============================================================================
-# Headers Command (show sensitive column headers)
-# ============================================================================
-
-
-@main.command()
-def headers() -> None:
-    """List column headers that trigger automatic scrubbing.
-
-    When a table column has one of these headers, all values in that column
-    will be automatically scrubbed.
-    """
-    from .table_detector import SENSITIVE_HEADERS
-
-    table = Table(title="Sensitive Column Headers (auto-detected)")
-    table.add_column("#", style="dim", width=4)
-    table.add_column("Header Pattern", style="cyan")
-
-    for i, header in enumerate(SENSITIVE_HEADERS, 1):
-        table.add_row(str(i), header)
-
-    console.print(table)
-    console.print(
-        f"\n[dim]Total: {len(SENSITIVE_HEADERS)} patterns. "
-        f"Matching is case-insensitive and allows underscores/hyphens for spaces.[/dim]"
-    )
-
-
-# ============================================================================
-# Reconstitute Command
-# ============================================================================
-
-
-@main.command()
-@click.argument("folder_path", type=click.Path(exists=True, path_type=Path))
-@click.option(
-    "-o",
-    "--output",
-    type=click.Path(path_type=Path),
-    help="Output file path. Default: scrubbed_<original_name>.<ext> next to folder.",
-)
-@click.option(
-    "--extension",
-    type=click.Choice([".docx", ".xlsx", ".pptx"]),
-    help="Force file type (auto-detected if not specified).",
-)
-@click.option(
-    "--original-name",
-    type=str,
-    help="Original filename (without extension) for naming output.",
-)
-def reconstitute(
-    folder_path: Path,
-    output: Path | None,
-    extension: str | None,
-    original_name: str | None,
-) -> None:
-    """Repackage an extracted Office document folder back into a file.
-
-    FOLDER_PATH is the extracted folder containing the Office document contents
-    (e.g., the folder created by 'doc-scrubber scrub' for .docx/.xlsx/.pptx files).
-
-    The output file will be named 'scrubbed_<original_name>.<ext>' by default.
-    """
-    success, out_path, error = repackage_office_document(
-        folder_path,
-        output_path=output,
-        original_name=original_name,
-        extension=extension,
-    )
-
-    if success:
-        console.print(f"[green]✓[/green] Reconstituted: {out_path}")
-    else:
-        console.print(f"[red]✗[/red] Failed to reconstitute: {error}")
 
 
 if __name__ == "__main__":

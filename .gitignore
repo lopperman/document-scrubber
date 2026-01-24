@@ -209,9 +209,13 @@ __marimo__/
 # Claude Code
 .claude/
 .mcp.json
+document-scrubber-memory.jsonl
 
 # Project temp files
 TEMP FILES/
 
 # Runtime data files
 data/
+
+# Local AI test folder (experimental, may contain company-specific test cases)
+llama-ner-test/

@@ -11,6 +11,7 @@ from .config import GUILLEMET_LEFT, GUILLEMET_RIGHT
 class DetectionType(Enum):
     """Types of detected sensitive information."""
 
+    # Regex-detected types
     IP_ADDRESS = auto()
     EMAIL = auto()
     PHONE = auto()
@@ -18,6 +19,15 @@ class DetectionType(Enum):
     CREDENTIAL = auto()
     QUOTED_TEXT = auto()
     USER_PROVIDED = auto()
+
+    # LLM-detected types
+    PERSON = auto()
+    COMPANY = auto()
+    ADDRESS = auto()
+    NETWORK_DEVICE = auto()
+    CONTRACT_NUMBER = auto()
+    PASSWORD = auto()
+    API_KEY = auto()
 
 
 @dataclass

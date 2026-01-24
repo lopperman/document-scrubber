@@ -35,6 +35,13 @@ class ValueGenerator:
             "hostname": 0,
             "credential": 0,
             "text": 0,
+            # LLM-detected types
+            "person": 0,
+            "address": 0,
+            "network_device": 0,
+            "contract": 0,
+            "password": 0,
+            "api_key": 0,
         }
         # Seed random for reproducibility within a session
         self._rng = random.Random(42)
@@ -139,8 +146,42 @@ class ValueGenerator:
         counter = self._next_counter("text")
         return f"Text{counter}"
 
+    def generate_person(self, original: str) -> str:
+        """Generate a replacement person name."""
+        counter = self._next_counter("person")
+        # Check if it looks like a full name (has space)
+        if " " in original:
+            return f"Person{counter} Name{counter}"
+        return f"Person{counter}"
+
+    def generate_address(self, original: str) -> str:
+        """Generate a replacement address."""
+        counter = self._next_counter("address")
+        return f"{100 + counter} Example Street, City{counter}, ST {10000 + counter}"
+
+    def generate_network_device(self, original: str) -> str:
+        """Generate a replacement network device name."""
+        counter = self._next_counter("network_device")
+        return f"device-{counter:03d}"
+
+    def generate_contract(self, original: str) -> str:
+        """Generate a replacement contract/reference number."""
+        counter = self._next_counter("contract")
+        return f"REF-{counter:06d}"
+
+    def generate_password(self, original: str) -> str:
+        """Generate a replacement password value."""
+        counter = self._next_counter("password")
+        return f"PASSWORD_{counter}"
+
+    def generate_api_key(self, original: str) -> str:
+        """Generate a replacement API key."""
+        counter = self._next_counter("api_key")
+        return f"API_KEY_{counter}"
+
     def generate_for_detection(self, detection: Detection) -> str:
         """Generate appropriate replacement based on detection type."""
+        # Regex-detected types
         if detection.detection_type == DetectionType.IP_ADDRESS:
             return self.generate_ip(detection.value)
         elif detection.detection_type == DetectionType.EMAIL:
@@ -153,6 +194,21 @@ class ValueGenerator:
             return self.generate_credential(detection.value)
         elif detection.detection_type == DetectionType.QUOTED_TEXT:
             return self.generate_text(detection.value)
+        # LLM-detected types
+        elif detection.detection_type == DetectionType.PERSON:
+            return self.generate_person(detection.value)
+        elif detection.detection_type == DetectionType.COMPANY:
+            return self.generate_company(detection.value)
+        elif detection.detection_type == DetectionType.ADDRESS:
+            return self.generate_address(detection.value)
+        elif detection.detection_type == DetectionType.NETWORK_DEVICE:
+            return self.generate_network_device(detection.value)
+        elif detection.detection_type == DetectionType.CONTRACT_NUMBER:
+            return self.generate_contract(detection.value)
+        elif detection.detection_type == DetectionType.PASSWORD:
+            return self.generate_password(detection.value)
+        elif detection.detection_type == DetectionType.API_KEY:
+            return self.generate_api_key(detection.value)
         else:
             return self.generate_text(detection.value)
 
@@ -165,14 +221,26 @@ class Scrubber:
                    "yes", "no", "true", "false", "none", "null", "n/a", "tbd", "na",
                    "ok", "pm", "am"}
 
-    def __init__(self, mapping: MappingDict | None = None):
+    def __init__(
+        self,
+        mapping: MappingDict | None = None,
+        use_llm: bool = False,
+        llm_model: str = "llama3.2",
+        llm_exclusions: set[str] | None = None,
+    ):
         """Initialize scrubber.
 
         Args:
             mapping: Mapping dictionary to use. Defaults to global mapping.
+            use_llm: If True, use LLM for detecting people, companies, etc.
+            llm_model: Ollama model to use for LLM detection.
+            llm_exclusions: Set of values to exclude from LLM detection.
         """
         self.mapping = mapping or get_mapping()
         self.generator = ValueGenerator()
+        self.use_llm = use_llm
+        self.llm_model = llm_model
+        self.llm_exclusions = llm_exclusions
 
     def _should_skip_value(self, value: str) -> bool:
         """Check if a value should not be scrubbed.
@@ -200,6 +268,50 @@ class Scrubber:
             return True
 
         return False
+
+    def _run_llm_detection(self, text: str) -> list[Detection]:
+        """Run LLM-based detection on text.
+
+        Args:
+            text: Text to analyze.
+
+        Returns:
+            List of Detection objects from LLM analysis.
+        """
+        try:
+            from .llm_detector import detect_all_llm, LLMEntityType
+        except ImportError:
+            # LLM detector not available
+            return []
+
+        # Map LLM entity types to Detection types
+        type_mapping = {
+            LLMEntityType.PERSON: DetectionType.PERSON,
+            LLMEntityType.COMPANY: DetectionType.COMPANY,
+            LLMEntityType.ADDRESS: DetectionType.ADDRESS,
+            LLMEntityType.NETWORK_DEVICE: DetectionType.NETWORK_DEVICE,
+            LLMEntityType.CONTRACT_NUMBER: DetectionType.CONTRACT_NUMBER,
+            LLMEntityType.PASSWORD: DetectionType.PASSWORD,
+            LLMEntityType.API_KEY: DetectionType.API_KEY,
+        }
+
+        llm_results = detect_all_llm(
+            text,
+            model=self.llm_model,
+            exclusions=self.llm_exclusions,
+        )
+
+        detections = []
+        for result in llm_results:
+            detection_type = type_mapping.get(result.entity_type, DetectionType.USER_PROVIDED)
+            detections.append(Detection(
+                value=result.value,
+                detection_type=detection_type,
+                start=-1,  # Position will be found during matching
+                end=-1,
+            ))
+
+        return detections
 
     def get_or_create_replacement(self, detection: Detection) -> str:
         """Get existing replacement from mapping or create new one.
@@ -244,8 +356,15 @@ class Scrubber:
         replacements: list[tuple[str, str]] = []
         new_mappings: list[tuple[str, str]] = []
 
-        # Collect all detections
+        # Collect all detections (regex-based)
         detections = detect_all(text)
+
+        # Run LLM detection if enabled
+        if self.use_llm:
+            llm_detections = self._run_llm_detection(text)
+            # Add LLM detections as user-provided values for matching
+            llm_values = [d.value for d in llm_detections]
+            user_values = list(user_values) + llm_values
 
         # Add user-provided value matches (filter out invalid values first)
         if user_values:

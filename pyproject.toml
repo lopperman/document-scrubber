@@ -25,7 +25,7 @@ dev = [
 ]
 
 [project.scripts]
-doc-scrubber = "doc_scrubber.cli:main"
+scrub = "doc_scrubber.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/doc_scrubber"]
