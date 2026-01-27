@@ -127,6 +127,20 @@ Override with `--data-dir`:
 scrub --data-dir ~/.doc_scrubber document.xlsx
 ```
 
+## Generating Test Documents
+
+Need realistic documents with PII to test the scrubber? The MOP Generator creates Method of Procedure Excel files with embedded names, emails, phones, and organizations in both structured tables and unstructured text.
+
+```bash
+# Generate 10 test MOPs
+./generate-mops.sh 10
+
+# Generate 100 MOPs with custom team sizes
+./generate-mops.sh 100 --team-min 20 --team-max 40
+```
+
+See [MOP-Generator.md](MOP-Generator.md) for full documentation.
+
 ## Privacy
 
 All processing happens locally:

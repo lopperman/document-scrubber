@@ -1,0 +1,26 @@
+{
+  "name": "mop-generator",
+  "version": "1.0.0",
+  "description": "MCP server for generating Method of Procedure Excel documents with test PII data",
+  "type": "module",
+  "main": "dist/mcp-server/index.js",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "start": "node dist/mcp-server/index.js",
+    "dev": "tsc && node dist/mcp-server/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "csv-parse": "^5.5.0",
+    "exceljs": "^4.4.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.3.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

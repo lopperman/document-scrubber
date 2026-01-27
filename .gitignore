@@ -222,3 +222,6 @@ data/
 
 # Local AI test folder (experimental, may contain company-specific test cases)
 llama-ner-test/
+
+# Test data files (PII test datasets, not for commit)
+TestData/
