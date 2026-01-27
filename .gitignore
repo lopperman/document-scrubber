@@ -214,6 +214,9 @@ __marimo__/
 .mcp.json
 document-scrubber-memory.jsonl
 
+# Node.js
+node_modules/
+
 # Project temp files
 TEMP FILES/
 
