@@ -141,6 +141,61 @@ Need realistic documents with PII to test the scrubber? The MOP Generator create
 
 See [MOP-Generator.md](MOP-Generator.md) for full documentation.
 
+## MCP Server Integration
+
+The Document Scrubber includes an MCP (Model Context Protocol) server that allows AI assistants like Claude to scrub documents directly. This enables conversational document processing without manual CLI usage.
+
+### Available MCP Tools
+
+| Tool | Description |
+|------|-------------|
+| `scrub_document` | Scrub sensitive information from files or directories |
+| `scrub_status` | Check if a file has been processed |
+| `dictionary_search` | Search the mapping dictionary for specific entries |
+| `dictionary_list` | List all original→scrubbed mappings |
+
+### Setup
+
+1. Build the MCP server:
+   ```bash
+   cd scrubber-mcp-server
+   npm install
+   npm run build
+   ```
+
+2. Add to your Claude Code MCP configuration (e.g., `~/.claude.json`):
+   ```json
+   {
+     "mcpServers": {
+       "document-scrubber": {
+         "command": "node",
+         "args": ["/path/to/document-scrubber/scrubber-mcp-server/dist/index.js"],
+         "env": {
+           "PROJECT_DIR": "/path/to/document-scrubber"
+         }
+       }
+     }
+   }
+   ```
+
+### Environment Variables
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `PROJECT_DIR` | Path to the document-scrubber project | Current working directory |
+| `DATA_DIR` | Path to data directory (mappings, history) | `PROJECT_DIR/data` |
+| `PYTHON_PATH` | Path to Python interpreter | `python` |
+
+### Usage Examples
+
+Once configured, you can ask Claude to scrub documents conversationally:
+
+- "Scrub the file at `/path/to/document.xlsx`"
+- "Preview what would be scrubbed in this folder without making changes"
+- "Check if `report.docx` has already been processed"
+- "Search the dictionary for entries containing 'Smith'"
+- "Show me all the current mappings"
+
 ## Privacy
 
 All processing happens locally:
